@@ -28,12 +28,32 @@ jobs:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
       - name: Build, tag, and push image to Amazon ECR
+        id: build
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
           IMAGE_TAG: ${{ github.sha }}
         run: |
-          docker build --build-arg NEXT_PUBLIC_API_URL="${{ vars.BACKEND_PUBLIC_URL }}" -t $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG .
-          docker tag $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG $ECR_REGISTRY/$ECR_REPOSITORY:latest
-          docker push $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
-          docker push $ECR_REGISTRY/$ECR_REPOSITORY:latest
+          # Lambda needs a single linux/amd64 image manifest, so pin the platform and
+          # skip the provenance/SBOM attestations that buildx adds by default.
+          docker buildx build \
+            --platform linux/amd64 \
+            --provenance=false \
+            --sbom=false \
+            --metadata-file build-metadata.json \
+            -t $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG \
+            -t $ECR_REGISTRY/$ECR_REPOSITORY:latest \
+            --push .
+          echo "digest=$(jq -r '."containerimage.digest"' build-metadata.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Show image URI to deploy
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        run: |
+          echo "### Lambda image pushed" >> "$GITHUB_STEP_SUMMARY"
+          echo "Use this as \`lambda_image\` in Terraform (pinned by digest):" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`$ECR_REGISTRY/$ECR_REPOSITORY@${{ steps.build.outputs.digest }}\`" >> "$GITHUB_STEP_SUMMARY"
